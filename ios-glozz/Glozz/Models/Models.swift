@@ -376,6 +376,10 @@ enum BookingStatus: String, Codable, CaseIterable {
     }
     var isActive: Bool { self != .done && self != .cancelled }
     var started: Bool { self == .inProgress || self == .awaitingValidation || self == .done }
+    /// Confirmed by the pro, service not started yet.
+    var awaitingService: Bool { self == .accepted || self == .enRoute || self == .arrived }
+    /// A booking can only be cancelled before the service starts.
+    var cancellable: Bool { self == .pending || awaitingService }
 }
 
 enum Recurrence: String, Codable, CaseIterable, Identifiable {
