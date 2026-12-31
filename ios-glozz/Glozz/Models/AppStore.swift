@@ -63,18 +63,19 @@ final class AppStore {
     }
 
     private var loading = true
-    private let fileURL = URL.documentsDirectory.appending(path: "glozz-state-v2.json")
-    private let growthURL = URL.documentsDirectory.appending(path: "glozz-growth-v1.json")
+    private let fileURL: URL
+    private let growthURL: URL
 
-    init() {
-        if let data = try? Data(contentsOf: fileURL),
-           let state = try? JSONDecoder().decode(PersistedState.self, from: data) {
+    /// `directory` is where the state files live; tests pass a temporary folder.
+    init(directory: URL = .documentsDirectory) {
+        fileURL = directory.appending(path: "glozz-state-v2.json")
+        growthURL = directory.appending(path: "glozz-growth-v1.json")
+        if let state = load(PersistedState.self, from: fileURL) {
             apply(state)
         } else {
             seed()
         }
-        if let data = try? Data(contentsOf: growthURL),
-           let g = try? JSONDecoder().decode(GrowthState.self, from: data) {
+        if let g = load(GrowthState.self, from: growthURL) {
             growth = g
         } else {
             growth = SeedData.growth(now: Date())
@@ -85,6 +86,22 @@ final class AppStore {
         loadProspects()
         runAutoValidation()
         refreshAvailability()
+    }
+
+    /// Saved files the app could not read at launch. Each one was copied next to the original
+    /// before demo data replaced it, so the user's data can still be recovered.
+    private(set) var unreadableBackups: [URL] = []
+
+    /// Reads a saved file. Nothing saved yet returns nil. A file that exists but cannot be
+    /// decoded (damaged, or written by another version) is copied aside first: the caller
+    /// falls back to demo data and the next save would otherwise destroy it.
+    private func load<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        if let value = try? JSONDecoder().decode(type, from: data) { return value }
+        let stamp = Int(Date().timeIntervalSince1970)
+        let backup = url.deletingPathExtension().appendingPathExtension("illisible-\(stamp)-\(UUID().uuidString.prefix(4)).json")
+        if (try? data.write(to: backup, options: .atomic)) != nil { unreadableBackups.append(backup) }
+        return nil
     }
 
     private func saveGrowth() {
@@ -279,7 +296,7 @@ final class AppStore {
     }
 
     func cancel(_ bookingID: String) {
-        guard let i = index(bookingID) else { return }
+        guard let i = index(bookingID), bookings[i].status.cancellable else { return }
         let fee = cancellationFee(for: bookings[i])
         bookings[i].cancellationFee = fee
         bookings[i].cancelledBy = .client
@@ -361,16 +378,21 @@ final class AppStore {
     }
 
     func rate(_ bookingID: String, stars: Int, review: String, tip: Double) {
-        guard let i = index(bookingID) else { return }
-        let firstRating = bookings[i].rating == nil
+        guard let i = index(bookingID), bookings[i].status == .done else { return }
+        let previous = bookings[i].rating
         bookings[i].rating = stars
         bookings[i].review = review.isEmpty ? nil : review
         bookings[i].tip = tip
-        if firstRating { addPoints(bookings[i].clientID, GlowPointsRule.review) }
+        if previous == nil { addPoints(bookings[i].clientID, GlowPointsRule.review) }
         let proID = bookings[i].proID
         if let p = pros.firstIndex(where: { $0.id == proID }) {
-            let total = pros[p].rating * Double(pros[p].reviewCount) + Double(stars)
-            pros[p].reviewCount += 1
+            // Rating the same booking again replaces its note: the review count stays the same.
+            var total = pros[p].rating * Double(pros[p].reviewCount) + Double(stars)
+            if let previous, pros[p].reviewCount > 0 {
+                total -= Double(previous)
+            } else {
+                pros[p].reviewCount += 1
+            }
             pros[p].rating = (total / Double(pros[p].reviewCount) * 10).rounded() / 10
         }
         if tip > 0 { appendSystem(bookingID, "Pourboire de \(tip.euros) envoyé au pro. Merci !") }
@@ -457,14 +479,14 @@ final class AppStore {
     // MARK: Pro – missions
 
     func accept(_ bookingID: String) {
-        guard let i = index(bookingID) else { return }
+        guard let i = index(bookingID), bookings[i].status == .pending else { return }
         bookings[i].status = .accepted
         appendSystem(bookingID, "Réservation confirmée par le professionnel.")
     }
 
     /// Refusing is the pro's right; it never affects ranking.
     func refuse(_ bookingID: String) {
-        guard let i = index(bookingID) else { return }
+        guard let i = index(bookingID), bookings[i].status == .pending else { return }
         bookings[i].status = .cancelled
         bookings[i].cancelledBy = .pro
         refundCredit(bookings[i])
@@ -472,7 +494,7 @@ final class AppStore {
     }
 
     func proCancel(_ bookingID: String) {
-        guard let i = index(bookingID) else { return }
+        guard let i = index(bookingID), bookings[i].status.cancellable else { return }
         bookings[i].status = .cancelled
         bookings[i].cancelledBy = .pro
         refundCredit(bookings[i])
@@ -480,7 +502,7 @@ final class AppStore {
     }
 
     func setEnRoute(_ bookingID: String) {
-        guard let i = index(bookingID) else { return }
+        guard let i = index(bookingID), bookings[i].status == .accepted else { return }
         bookings[i].status = .enRoute
         bookings[i].enRouteAt = Date()
         appendSystem(bookingID, "Votre pro est en route. Suivez son arrivée en direct.")
@@ -499,21 +521,22 @@ final class AppStore {
     }
 
     func start(_ bookingID: String) {
-        guard let i = index(bookingID), !bookings[i].beforePhotos.isEmpty, !bookings[i].hasPendingSupplement else { return }
+        guard let i = index(bookingID), bookings[i].status.awaitingService,
+              !bookings[i].beforePhotos.isEmpty, !bookings[i].hasPendingSupplement else { return }
         bookings[i].status = .inProgress
         bookings[i].startedAt = Date()
         appendSystem(bookingID, "Le professionnel a pris les photos « avant » et commencé la prestation.")
     }
 
     func finish(_ bookingID: String) {
-        guard let i = index(bookingID), !bookings[i].afterPhotos.isEmpty else { return }
+        guard let i = index(bookingID), bookings[i].status == .inProgress, !bookings[i].afterPhotos.isEmpty else { return }
         bookings[i].status = .awaitingValidation
         bookings[i].finishedAt = Date()
         appendSystem(bookingID, "Prestation terminée. Vérifiez les photos et validez, ou signalez un problème sous 48 h. Sans réponse, elle sera validée automatiquement.")
     }
 
     func markNoShow(_ bookingID: String) {
-        guard let i = index(bookingID) else { return }
+        guard let i = index(bookingID), bookings[i].status.awaitingService else { return }
         let policy = pro(bookings[i].proID)?.policy ?? .moderee
         bookings[i].noShow = true
         bookings[i].cancelledBy = .pro

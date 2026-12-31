@@ -73,7 +73,8 @@ extension AppStore {
     // MARK: Pro: arrival, availability
 
     func setArrived(_ bookingID: String) {
-        guard let i = bookings.firstIndex(where: { $0.id == bookingID }) else { return }
+        guard let i = bookings.firstIndex(where: { $0.id == bookingID }),
+              bookings[i].status == .enRoute || bookings[i].status == .accepted else { return }
         bookings[i].status = .arrived
         bookings[i].arrivedAt = Date()
         send("Votre pro est arrivé. Il prend les photos « avant » puis commence.", in: bookingID, as: .system)
