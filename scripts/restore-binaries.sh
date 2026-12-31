@@ -5,6 +5,6 @@ set -eu
 cd "$(dirname "$0")/.."
 find ios-glozz -name '*.b64' | while read -r f; do
   out="${f%.b64}"
-  base64 -d "$f" > "$out"
+  base64 -d < "$f" > "$out"
   echo "restauré : $out"
 done
