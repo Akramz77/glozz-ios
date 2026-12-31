@@ -6,7 +6,7 @@ Développée dans Rork ; projet Xcode ouvrable tel quel dans Xcode (iOS 18+, Swi
 
 ## Ouvrir le projet
 
-1. Cloner ce dépôt, puis ouvrir `ios-glozz/Glozz.xcodeproj` dans Xcode.
+1. Cloner ce dépôt, lancer `./scripts/restore-binaries.sh` (les images et polices sont stockées en base64 `.b64`, le script les remet à leur place), puis ouvrir `ios-glozz/Glozz.xcodeproj` dans Xcode.
 2. Choisir la cible `Glozz`, une équipe de signature, et lancer sur simulateur ou appareil.
 
 ## Configuration (clés API)
